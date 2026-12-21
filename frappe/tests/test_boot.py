@@ -38,6 +38,35 @@ class TestBootData(IntegrationTestCase):
 		unseen_notes = [d.title for d in get_unseen_notes()]
 		self.assertListEqual(unseen_notes, [])
 
+	def test_a_boot_built_while_the_boot_cache_is_cleared_is_not_cached(self):
+		from frappe.boot import get_bootinfo
+
+		frappe.set_user("test@example.com")
+		self.addCleanup(frappe.set_user, "Administrator")
+		frappe.cache.delete_key("bootinfo")
+		request = patch.object(frappe.local, "request", None, create=True)
+		request.start()
+		self.addCleanup(request.stop)
+
+		user = frappe.session.user
+		for clear in (
+			lambda: frappe.cache.delete_key("bootinfo"),
+			lambda: frappe.cache.hdel("bootinfo", user),
+		):
+
+			def build_while_settings_are_saved():
+				bootinfo = get_bootinfo()
+				clear()
+				return bootinfo
+
+			with patch("frappe.boot.get_bootinfo", build_while_settings_are_saved):
+				frappe.sessions.get()
+			self.assertIsNone(frappe.cache.hget("bootinfo", user))
+
+		frappe.sessions.get()
+		frappe.local.cache.clear()
+		self.assertEqual(frappe.cache.hget("bootinfo", user)["user"]["name"], user)
+
 	def test_get_json_request_apps_includes_frappe(self):
 		from frappe.boot import get_json_request_apps
 
