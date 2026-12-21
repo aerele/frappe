@@ -8,6 +8,8 @@ permission, homepage, default variables, system defaults etc
 """
 
 import json
+import pickle
+from contextlib import suppress
 from datetime import UTC, datetime
 from urllib.parse import unquote
 
@@ -25,6 +27,7 @@ from frappe.utils import cint, cstr, get_assets_json, get_user_display_id
 from frappe.utils.change_log import has_app_update_notifications
 from frappe.utils.data import add_to_date, sha256_hash
 from frappe.utils.island import get_ui_islands
+from frappe.utils.redis_wrapper import DEFAULT_PICKLE_PROTOCOL
 
 
 def hash_sid(sid: str) -> str:
@@ -152,6 +155,40 @@ def clear_expired_sessions():
 		delete_session(sid_hash=sid_hash, reason="Session Expired")
 
 
+CACHE_BOOT_IF_UNCHANGED = """
+if redis.call('HGET', KEYS[1], ARGV[1]) == ARGV[2] then
+	return redis.call('HSET', KEYS[1], ARGV[1], ARGV[3])
+end
+return 0
+"""
+
+
+def _build_and_cache_bootinfo(get_bootinfo):
+	"""Build the boot and cache it only if the user's `bootinfo` entry was not cleared meanwhile.
+	A settings save that commits during the build clears it, and a boot built from the old
+	settings must not be cached after that clear."""
+	name = frappe.cache.make_key("bootinfo")
+	user = frappe.session.user
+	# Reads as "not cached": pickle ignores the bytes after the pickled None.
+	placeholder = pickle.dumps(None) + frappe.generate_hash().encode()
+	try:
+		redis.Redis.hset(frappe.cache, name, user, placeholder)
+	except redis.exceptions.ConnectionError:
+		return get_bootinfo()
+
+	bootinfo = get_bootinfo()
+	with suppress(redis.exceptions.ConnectionError):
+		frappe.cache.eval(
+			CACHE_BOOT_IF_UNCHANGED,
+			1,
+			name,
+			user,
+			placeholder,
+			pickle.dumps(bootinfo, protocol=DEFAULT_PICKLE_PROTOCOL),
+		)
+	return bootinfo
+
+
 def get():
 	"""get session boot info"""
 	from frappe.boot import get_bootinfo
@@ -173,8 +210,7 @@ def get():
 
 	if not bootinfo:
 		# if not create it
-		bootinfo = get_bootinfo()
-		frappe.cache.hset("bootinfo", frappe.session.user, bootinfo)
+		bootinfo = _build_and_cache_bootinfo(get_bootinfo)
 		try:
 			frappe.cache.ping()
 		except redis.exceptions.ConnectionError:
