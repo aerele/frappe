@@ -37,6 +37,7 @@ from frappe.utils import (
 	escape_html,
 	flt,
 	format_datetime,
+	get_datetime,
 	get_fullname,
 	get_mail_sender,
 	get_user_by_email,
@@ -582,6 +583,16 @@ class User(Document):
 	@Document.hook
 	def validate_reset_password(self):
 		pass
+
+	def has_active_reset_password_key(self) -> bool:
+		"""A key younger than the link expiry, or than an hour when links never expire."""
+		if not self.reset_password_key or not self.last_reset_password_key_generated_on:
+			return False
+
+		expiry = cint(frappe.get_system_settings("reset_password_link_expiry_duration")) or 60 * 60
+		return now_datetime() <= get_datetime(self.last_reset_password_key_generated_on) + timedelta(
+			seconds=expiry
+		)
 
 	def _reset_password(self, send_email=False, password_expired=False):
 		from frappe.utils import get_url
